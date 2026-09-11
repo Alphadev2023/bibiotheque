@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -22,23 +23,14 @@ public class ReservationController {
     @Autowired
     private ReservationService reservationService;
 
-    @Operation(summary = "Créer une réservation")
-    @ApiResponses({
-            @ApiResponse(responseCode = "201", description = "Réservation créée"),
-            @ApiResponse(responseCode = "400", description = "livreId ou adherentId manquant"),
-            @ApiResponse(responseCode = "404", description = "Livre ou adhérent introuvable"),
-            @ApiResponse(responseCode = "409", description = "Règle de gestion violée (RG-01, RG-02 ou RG-03)")
-    })
+    @PreAuthorize("hasAnyRole('Admin','User')")
     @PostMapping
     public ResponseEntity<ReservationDTO> creer(@RequestBody ReservationCreateDTO dto) {
         ReservationDTO cree = reservationService.creer(dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(cree);
     }
 
-    @Operation(summary = "Lister les réservations, filtrable par statut et par adhérent")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Liste renvoyée")
-    })
+    @PreAuthorize("hasAnyRole('Admin','User')")
     @GetMapping
     public ResponseEntity<List<ReservationDTO>> lister(
             @RequestParam(required = false) StatutReservation statut,
@@ -46,35 +38,24 @@ public class ReservationController {
         return ResponseEntity.ok(reservationService.lister(statut, adherentId));
     }
 
-    @Operation(summary = "Consulter une réservation")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Réservation trouvée"),
-            @ApiResponse(responseCode = "404", description = "Réservation introuvable")
-    })
+    @PreAuthorize("hasAnyRole('Admin','User')")
     @GetMapping("/{id}")
     public ResponseEntity<ReservationDTO> consulter(@PathVariable Integer id) {
         return ResponseEntity.ok(reservationService.consulter(id));
     }
 
-    @Operation(summary = "Annuler une réservation")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Réservation annulée"),
-            @ApiResponse(responseCode = "404", description = "Réservation introuvable"),
-            @ApiResponse(responseCode = "409", description = "RG-05: statut incompatible avec l'annulation")
-    })
+    @PreAuthorize("hasAnyRole('Admin','User')")
     @PatchMapping("/{id}/annuler")
     public ResponseEntity<ReservationDTO> annuler(@PathVariable Integer id) {
         return ResponseEntity.ok(reservationService.annuler(id));
     }
 
-    @Operation(summary = "Supprimer une réservation")
-    @ApiResponses({
-            @ApiResponse(responseCode = "204", description = "Réservation supprimée"),
-            @ApiResponse(responseCode = "404", description = "Réservation introuvable")
-    })
+    @PreAuthorize("hasRole('Admin')")
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> supprimer(@PathVariable Integer id) {
         reservationService.supprimer(id);
         return ResponseEntity.noContent().build();
     }
+
+
 }

@@ -13,6 +13,9 @@ import com.ibizabroker.bibliotheque.exceptions.BadRequestException;
 import com.ibizabroker.bibliotheque.exceptions.ConflictException;
 import com.ibizabroker.bibliotheque.exceptions.NotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -37,41 +40,45 @@ public class ReservationService {
     private UsersRepository usersRepository;
 
     public ReservationDTO creer(ReservationCreateDTO dto) {
-        // Validation d'entrée -> 400
         if (dto.getLivreId() == null) {
             throw new BadRequestException("livreId est obligatoire");
         }
-        if (dto.getAdherentId() == null) {
-            throw new BadRequestException("adherentId est obligatoire");
+
+        Users appelant = utilisateurCourant();
+        Integer adherentId;
+
+        if (estBibliothecaire(appelant)) {
+            if (dto.getAdherentId() == null) {
+                throw new BadRequestException("adherentId est obligatoire");
+            }
+            adherentId = dto.getAdherentId();
+        } else {
+            // RS-04 : l'identité vient du token, jamais du corps de la requête
+            adherentId = appelant.getUserId();
         }
 
-        // Existence -> 404
         Books livre = booksRepository.findById(dto.getLivreId())
                 .orElseThrow(() -> new NotFoundException("Livre avec id " + dto.getLivreId() + " introuvable"));
 
-        Users adherent = usersRepository.findById(dto.getAdherentId())
-                .orElseThrow(() -> new NotFoundException("Adhérent avec id " + dto.getAdherentId() + " introuvable"));
+        Users adherent = usersRepository.findById(adherentId)
+                .orElseThrow(() -> new NotFoundException("Adhérent avec id " + adherentId + " introuvable"));
 
-        // RG-01 : on ne réserve qu'un livre indisponible
         if (livre.getNoOfCopies() != null && livre.getNoOfCopies() > 0) {
             throw new ConflictException("RG-01: le livre est disponible, la réservation est refusée");
         }
 
-        // RG-02 : une seule réservation active par (adhérent, livre)
         List<Reservation> existantes = reservationRepository
-                .findByAdherent_UserIdAndLivre_BookIdAndStatutIn(dto.getAdherentId(), dto.getLivreId(), STATUTS_ACTIFS);
+                .findByAdherent_UserIdAndLivre_BookIdAndStatutIn(adherentId, dto.getLivreId(), STATUTS_ACTIFS);
         if (!existantes.isEmpty()) {
             throw new ConflictException("RG-02: l'adhérent a déjà une réservation active sur ce livre");
         }
 
-        // RG-03 : max 3 réservations actives simultanées, tous livres confondus
         List<Reservation> actives = reservationRepository
-                .findByAdherent_UserIdAndStatutIn(dto.getAdherentId(), STATUTS_ACTIFS);
+                .findByAdherent_UserIdAndStatutIn(adherentId, STATUTS_ACTIFS);
         if (actives.size() >= LIMITE_RESERVATIONS_ACTIVES) {
             throw new ConflictException("RG-03: l'adhérent a atteint la limite de " + LIMITE_RESERVATIONS_ACTIVES + " réservations actives");
         }
 
-        // RG-04 : dates calculées côté serveur, jamais fournies par le client
         Date maintenant = new Date();
         Calendar cal = Calendar.getInstance();
         cal.setTime(maintenant);
@@ -88,7 +95,12 @@ public class ReservationService {
         return versDTO(sauvegardee);
     }
 
-    public List<ReservationDTO> lister(StatutReservation statut, Integer adherentId) {
+    public List<ReservationDTO> lister(StatutReservation statut, Integer adherentIdParam) {
+        Users appelant = utilisateurCourant();
+
+        // RS-05 : un ADHERENT ne voit que ses propres réservations, quel que soit le paramètre envoyé
+        Integer adherentId = estBibliothecaire(appelant) ? adherentIdParam : appelant.getUserId();
+
         List<Reservation> resultats;
 
         if (statut != null && adherentId != null) {
@@ -106,14 +118,14 @@ public class ReservationService {
 
     public ReservationDTO consulter(Integer id) {
         Reservation reservation = trouverOuLever(id);
+        verifierProprietaireOuBibliothecaire(reservation);
         return versDTO(reservation);
     }
 
     public ReservationDTO annuler(Integer id) {
         Reservation reservation = trouverOuLever(id);
+        verifierProprietaireOuBibliothecaire(reservation);
 
-        // RG-05 : seules EN_ATTENTE ou DISPONIBLE peuvent être annulées
-        // RG-06 : ANNULEE, EXPIREE, HONOREE sont des états finaux
         if (reservation.getStatut() != StatutReservation.EN_ATTENTE
                 && reservation.getStatut() != StatutReservation.DISPONIBLE) {
             throw new ConflictException("RG-05: seule une réservation EN_ATTENTE ou DISPONIBLE peut être annulée (statut actuel: " + reservation.getStatut() + ")");
@@ -145,5 +157,23 @@ public class ReservationService {
         dto.setDateExpiration(r.getDateExpiration());
         dto.setStatut(r.getStatut());
         return dto;
+    }
+
+    private Users utilisateurCourant() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        String username = authentication.getName();
+        return usersRepository.findByUsername(username)
+                .orElseThrow(() -> new NotFoundException("Utilisateur authentifié introuvable"));
+    }
+
+    private boolean estBibliothecaire(Users user) {
+        return user.getRole().stream().anyMatch(r -> "Admin".equals(r.getRoleName()));
+    }
+
+    private void verifierProprietaireOuBibliothecaire(Reservation reservation) {
+        Users appelant = utilisateurCourant();
+        if (!estBibliothecaire(appelant) && !reservation.getAdherent().getUserId().equals(appelant.getUserId())) {
+            throw new AccessDeniedException("RS-03: vous n'avez pas accès à cette réservation");
+        }
     }
 }
